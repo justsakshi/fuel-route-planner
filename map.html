@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Fuel Route Planner</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, sans-serif; }
+    body { background: #f5f5f0; min-height: 100vh; }
+    header { background: #fff; border-bottom: 1px solid #e0e0d8; padding: 1rem 2rem; display: flex; align-items: center; gap: 1rem; }
+    header h1 { font-size: 1.2rem; font-weight: 600; color: #1a1a1a; }
+    header span { font-size: 0.8rem; color: #888; background: #f0efe8; padding: 2px 8px; border-radius: 4px; }
+    .container { display: grid; grid-template-columns: 360px 1fr; height: calc(100vh - 57px); }
+    .sidebar { background: #fff; border-right: 1px solid #e0e0d8; overflow-y: auto; display: flex; flex-direction: column; }
+    .form-section { padding: 1.25rem; border-bottom: 1px solid #e0e0d8; }
+    .form-section h2 { font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #888; margin-bottom: 0.75rem; }
+    input[type="text"] { width: 100%; padding: 0.5rem 0.75rem; border: 1px solid #ddd; border-radius: 8px; font-size: 0.9rem; margin-bottom: 0.5rem; outline: none; transition: border-color 0.15s; }
+    input[type="text"]:focus { border-color: #4a6cf7; }
+    button#go { width: 100%; padding: 0.6rem; background: #1a1a1a; color: #fff; border: none; border-radius: 8px; font-size: 0.9rem; font-weight: 500; cursor: pointer; transition: background 0.15s; }
+    button#go:hover { background: #333; }
+    button#go:disabled { background: #aaa; cursor: not-allowed; }
+    .results { padding: 1.25rem; flex: 1; }
+    .results h2 { font-size: 0.75rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: #888; margin-bottom: 0.75rem; }
+    .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 1rem; }
+    .stat { background: #f5f5f0; border-radius: 8px; padding: 0.75rem; }
+    .stat-label { font-size: 0.7rem; color: #888; margin-bottom: 2px; }
+    .stat-value { font-size: 1.1rem; font-weight: 600; color: #1a1a1a; }
+    .stop-card { border: 1px solid #e0e0d8; border-radius: 8px; padding: 0.75rem; margin-bottom: 0.5rem; background: #fff; }
+    .stop-num { display: inline-block; background: #e8392a; color: #fff; font-size: 0.7rem; font-weight: 700; border-radius: 50%; width: 20px; height: 20px; text-align: center; line-height: 20px; margin-right: 6px; }
+    .stop-name { font-size: 0.85rem; font-weight: 600; color: #1a1a1a; }
+    .stop-detail { font-size: 0.78rem; color: #666; margin-top: 2px; }
+    .stop-price { font-size: 1rem; font-weight: 700; color: #2a7a2a; float: right; margin-top: -20px; }
+    .placeholder { color: #aaa; font-size: 0.88rem; text-align: center; padding: 2rem 0; }
+    .error { color: #c0392b; font-size: 0.85rem; background: #fdf0ef; border-radius: 8px; padding: 0.75rem; margin-top: 0.5rem; }
+    #map { width: 100%; height: 100%; }
+    .loading { text-align: center; color: #888; font-size: 0.88rem; padding: 2rem 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>⛽ Fuel Route Planner</h1>
+    <span>500 mi range · 10 mpg</span>
+  </header>
+  <div class="container">
+    <div class="sidebar">
+      <div class="form-section">
+        <h2>Plan your route</h2>
+        <input type="text" id="start" placeholder="Start (e.g. New York, NY)" value="New York, NY" />
+        <input type="text" id="end" placeholder="End (e.g. Los Angeles, CA)" value="Los Angeles, CA" />
+        <button id="go" onclick="getRoute()">Get Route →</button>
+        <div id="error" class="error" style="display:none"></div>
+      </div>
+      <div class="results">
+        <h2>Results</h2>
+        <div id="output"><p class="placeholder">Enter a start and end location to plan your fuel-optimized route.</p></div>
+      </div>
+    </div>
+    <div id="map"></div>
+  </div>
+
+  <script>
+    const map = L.map('map').setView([39.5, -98.35], 4);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '© OpenStreetMap contributors'
+    }).addTo(map);
+
+    let routeLayer = null;
+    let markers = [];
+
+    function clearMap() {
+      if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; }
+      markers.forEach(m => map.removeLayer(m));
+      markers = [];
+    }
+
+    async function getRoute() {
+      const start = document.getElementById('start').value.trim();
+      const end = document.getElementById('end').value.trim();
+      const btn = document.getElementById('go');
+      const errEl = document.getElementById('error');
+      const output = document.getElementById('output');
+
+      if (!start || !end) return;
+
+      btn.disabled = true;
+      btn.textContent = 'Planning route…';
+      errEl.style.display = 'none';
+      output.innerHTML = '<p class="loading">Fetching route and finding cheapest fuel stops…</p>';
+      clearMap();
+
+      try {
+        const res = await fetch('http://127.0.0.1:8000/api/route/', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ start, end })
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          throw new Error(data.error || 'API error');
+        }
+
+        // Draw route
+        const latlngs = data.route_geometry.map(p => [p.lat, p.lon]);
+        routeLayer = L.polyline(latlngs, { color: '#4a6cf7', weight: 4, opacity: 0.8 }).addTo(map);
+
+        // Start marker
+        const startIcon = L.divIcon({ html: '<div style="background:#2a7a2a;color:#fff;padding:3px 8px;border-radius:4px;font-size:12px;font-weight:700;white-space:nowrap">Start</div>', className: '' });
+        markers.push(L.marker(latlngs[0], { icon: startIcon }).addTo(map));
+
+        // End marker
+        const endIcon = L.divIcon({ html: '<div style="background:#1a1a1a;color:#fff;padding:3px 8px;border-radius:4px;font-size:12px;font-weight:700;white-space:nowrap">End</div>', className: '' });
+        markers.push(L.marker(latlngs[latlngs.length - 1], { icon: endIcon }).addTo(map));
+
+        // Fuel stop markers
+        data.fuel_stops.forEach((stop, i) => {
+          if (!stop.latitude || !stop.longitude) return;
+          const icon = L.divIcon({ html: `<div style="background:#e8392a;color:#fff;width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.3)">${i+1}</div>`, className: '' });
+          const m = L.marker([stop.latitude, stop.longitude], { icon })
+            .bindPopup(`<b>${stop.name}</b><br>${stop.city}, ${stop.state}<br><span style="color:#2a7a2a;font-weight:700">$${stop.retail_price.toFixed(3)}/gal</span>`)
+            .addTo(map);
+          markers.push(m);
+        });
+
+        map.fitBounds(routeLayer.getBounds(), { padding: [40, 40] });
+
+        // Sidebar results
+        const stopsHTML = data.fuel_stops.length === 0
+          ? '<p style="color:#888;font-size:0.85rem">No refuel stops needed (route under 500 miles).</p>'
+          : data.fuel_stops.map((s, i) => `
+            <div class="stop-card">
+              <span class="stop-num">${i+1}</span>
+              <span class="stop-name">${s.name}</span>
+              <span class="stop-price">$${s.retail_price.toFixed(3)}</span>
+              <div class="stop-detail">${s.address}, ${s.city}, ${s.state}</div>
+            </div>`).join('');
+
+        output.innerHTML = `
+          <div class="stats">
+            <div class="stat"><div class="stat-label">Total distance</div><div class="stat-value">${data.total_distance_miles.toLocaleString()} mi</div></div>
+            <div class="stat"><div class="stat-label">Total fuel cost</div><div class="stat-value">$${data.total_fuel_cost_usd.toFixed(2)}</div></div>
+            <div class="stat"><div class="stat-label">Gallons used</div><div class="stat-value">${data.total_gallons_used.toFixed(1)}</div></div>
+            <div class="stat"><div class="stat-label">Fuel stops</div><div class="stat-value">${data.fuel_stops.length}</div></div>
+          </div>
+          <h2 style="margin-bottom:0.75rem">Fuel stops</h2>
+          ${stopsHTML}`;
+
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.style.display = 'block';
+        output.innerHTML = '<p class="placeholder">No results yet.</p>';
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Get Route →';
+      }
+    }
+  </script>
+</body>
+</html>
